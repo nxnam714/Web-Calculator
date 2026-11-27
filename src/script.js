@@ -1,12 +1,53 @@
 let display = document.getElementById("display");
+const mcuConnectButton = document.getElementById("mcu-connect");
+const mcuDisconnectButton = document.getElementById("mcu-disconnect");
+const mcuStatus = document.getElementById("mcu-status");
+let mcuPort = null;
+let mcuReader = null;
+let mcuWriter = null;
+let mcuReadTask = null;
+
+function hasBinaryOperator(expression) {
+  for (let index = 0; index < expression.length; index++) {
+    const character = expression[index];
+    if (!"+-*÷".includes(character) || index === 0) continue;
+
+    const previous = expression[index - 1];
+    if (!"+-*÷(√".includes(previous)) return true;
+  }
+  return false;
+}
 
 function appendToDisplay(value) {
-  if (display.innerText === "0" && value !== ".") {
+  const isBinaryOperator = ["+", "-", "*", "÷"].includes(value);
+  if (isBinaryOperator) {
+    const expression = display.innerText;
+    if (value === "-" && (expression === "0" || /[+\-*÷(√]$/.test(expression))) {
+      display.innerText = expression === "0" ? "-" : `${expression}-`;
+      playSFX(clickSFX);
+      return;
+    }
+
+    if (/[+\-*÷]$/.test(expression)) {
+      display.innerText = expression.slice(0, -1) + value;
+      playSFX(clickSFX);
+      return;
+    }
+
+    if (hasBinaryOperator(expression)) {
+      try {
+        display.innerText = `${evaluateIntegerExpression(expression)}${value}`;
+      } catch {
+        display.innerText += value;
+      }
+      playSFX(clickSFX);
+      return;
+    }
+  }
+
+  const startsExpression = value === "(" || value === "√(";
+  if (display.innerText === "0" && (/^\d$/.test(value) || startsExpression)) {
     display.innerText = value;
-
-  } else if (display.innerText === "0" && value === ".") {
-      display.innerText = "0."
-
   } else {
     display.innerText += value;
   }
@@ -21,15 +62,6 @@ function clearDisplay() {
 function backspace() {
   display.innerText = display.innerText.slice(0, -1) || "0";
   playSFX(removeSFX);
-}
-
-function factorial(numb) {
-  if (isNaN(numb)) throw new Error("Invalid factorial");
-  let result = 1;
-  for (let i=2; i <= numb; i++) 
-    result *= i;
-
-  return result;
 }
 
 function handleParentheses(eval_str) {
@@ -48,43 +80,150 @@ function handleParentheses(eval_str) {
   return eval_str;
 }
 
-function inputValidation(eval_str) {
-    // Replace "π" with "(3.142)"
-    eval_str = eval_str.replace(/π/g, "(3.142)");
-    // Replace "÷" with "/"
-    eval_str = eval_str.replace(/÷/g, "/");
-    // Add "*" before or after prantheses that haven't any operators
-    eval_str = eval_str.replace(/([\d.]+)\(/g, '$1*(');
-    eval_str = eval_str.replace(/\)(?=[\d.])/g, ')*');
-    // Replace "√" with "Math.sqrt(" in "eval_str"
-    eval_str = eval_str.replace(/√/g, "Math.sqrt");
-    // Replace "log" and with "Math.log10("
-    eval_str = eval_str.replace(/log/g, "Math.log10(");
-    // Replace "mod" and with "%"
-    eval_str = eval_str.replace(/mod/g, "%");
-    // Replace factorial (simple integer case)
-    eval_str = eval_str.replace(/(\d+)!/g, 'factorial($1)');
-    // If there was a number before the operator, add "*" before "Math.", handles cases like 2√(16)
-    eval_str = eval_str.replace(/([\d.]+)Math/g, '$1*Math');
-    // Auto close prantheses
-    eval_str = handleParentheses(eval_str);
+function evaluateIntegerExpression(expression) {
+  const input = handleParentheses(expression.replace(/÷/g, "/"));
+  let position = 0;
 
-  return eval_str
+  function requireSafeInteger(value) {
+    if (!Number.isSafeInteger(value)) {
+      throw new Error("Result exceeds the safe integer range");
+    }
+    return value;
+  }
+
+  function skipWhitespace() {
+    while (input[position] === " ") position++;
+  }
+
+  function parseExpression() {
+    let value = parseTerm();
+
+    while (true) {
+      skipWhitespace();
+      const operator = input[position];
+      if (operator !== "+" && operator !== "-") return value;
+      position++;
+      const right = parseTerm();
+      value = requireSafeInteger(operator === "+" ? value + right : value - right);
+    }
+  }
+
+  function parseTerm() {
+    let value = parseUnary();
+
+    while (true) {
+      skipWhitespace();
+      const operator = input[position];
+      if (operator !== "*" && operator !== "/") return value;
+      position++;
+      const right = parseUnary();
+      if (operator === "/" && right === 0) {
+        throw new Error("Division by zero");
+      }
+      value = requireSafeInteger(operator === "*" ? value * right : Math.trunc(value / right));
+    }
+  }
+
+  function parseUnary() {
+    skipWhitespace();
+    const operator = input[position];
+
+    if (operator === "+" || operator === "-") {
+      position++;
+      const value = parseUnary();
+      return operator === "-" ? -value : value;
+    }
+
+    if (operator === "√") {
+      position++;
+      skipWhitespace();
+      if (input[position] !== "(") throw new Error("Expected '(' after square root");
+      position++;
+      const value = parseExpression();
+      skipWhitespace();
+      if (input[position] !== ")") throw new Error("Expected ')'");
+      position++;
+      if (value < 0) throw new Error("Square root of a negative number");
+      return Math.floor(Math.sqrt(value));
+    }
+
+    return parsePrimary();
+  }
+
+  function parsePrimary() {
+    skipWhitespace();
+    if (input[position] === "(") {
+      position++;
+      const value = parseExpression();
+      skipWhitespace();
+      if (input[position] !== ")") throw new Error("Expected ')'");
+      position++;
+      return value;
+    }
+
+    const start = position;
+    while (/\d/.test(input[position] || "")) position++;
+    if (start === position) throw new Error("Expected an integer");
+    return requireSafeInteger(Number(input.slice(start, position)));
+  }
+
+  if (!/^[\d+\-*/()÷√]*$/.test(input)) {
+    throw new Error("Unsupported input");
+  }
+
+  const result = parseExpression();
+  skipWhitespace();
+  if (position !== input.length || !Number.isSafeInteger(result)) {
+    throw new Error("Invalid integer expression");
+  }
+  return result;
 }
 
-function calculate() {
-  let eval_str = inputValidation(display.innerText);
-  try {
-    let result = eval(eval_str);
-    // Check for zero-division error and other infinities
-    if (!isFinite(result)) {
-      throw new Error("Invalid calculation");
-    }
-    // Round if it was a long float
-  if (!Number.isInteger(result)) {
-      result = Number(result.toFixed(5));
+function parseMcuExpression(expression) {
+  const match = expression.match(/^\s*(-?\d+)\s*([+\-*÷])\s*(-?\d+)\s*$/);
+  if (!match) {
+    throw new Error("MCU mode supports one binary operation with signed 8-bit integers.");
   }
-  display.innerText = result;
+
+  const operandA = Number(match[1]);
+  const operandB = Number(match[3]);
+  const operation = { "+": 0, "-": 1, "*": 2, "÷": 3 }[match[2]];
+  if (!Number.isInteger(operandA) || !Number.isInteger(operandB) ||
+      operandA < -128 || operandA > 127 || operandB < -128 || operandB > 127) {
+    throw new Error("MCU operands must be integers from -128 through 127.");
+  }
+  return { operandA, operandB, operation, symbol: match[2] };
+}
+
+async function calculate() {
+  if (mcuWriter) {
+    try {
+      const request = parseMcuExpression(display.innerText);
+      let referenceResult;
+      if (request.operation === 3 && request.operandB === 0) {
+        referenceResult = "DIV0";
+      } else {
+        referenceResult = evaluateIntegerExpression(
+          `${request.operandA}${request.symbol}${request.operandB}`
+        );
+      }
+
+      display.innerText = String(referenceResult);
+      await mcuWriter.write(new TextEncoder().encode(
+        `${request.operandA} ${request.operandB} ${request.operation}\n`
+      ));
+      mcuStatus.textContent = "Request sent. Compare the local reference with the FPGA seven-segment result.";
+    } catch (error) {
+      mcuStatus.textContent = error.message;
+      playSFX(errorSFX);
+      return;
+    }
+    playSFX(calculateSFX);
+    return;
+  }
+
+  try {
+    display.innerText = evaluateIntegerExpression(display.innerText);
 
   } catch (error) {
     display.innerText = "Error";
@@ -98,7 +237,7 @@ function calculate() {
 document.addEventListener("keydown", (event) => {
 const key = event.key;
 
-if (/[0-9.+\-*()]/.test(key)) {
+if (/[0-9+\-*()]/.test(key)) {
 appendToDisplay(key);
 return; 
 }
@@ -123,6 +262,10 @@ switch (key) {
     event.preventDefault();
     backspace();
     break;
+
+  case "√":
+    appendToDisplay("√(");
+    break;
 }
 })
 // Import sound effects
@@ -135,3 +278,88 @@ function playSFX(SFX) {
   SFX.currentTime = 0;
   SFX.play();
 }
+
+async function readMcuMessages(port, reader) {
+  const decoder = new TextDecoder();
+  let pending = "";
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      pending += decoder.decode(value, { stream: true });
+      let newline;
+      while ((newline = pending.indexOf("\n")) !== -1) {
+        const message = pending.slice(0, newline).trim();
+        pending = pending.slice(newline + 1);
+        if (message.startsWith("ERR ")) {
+          mcuStatus.textContent = `HPS: ${message}`;
+        }
+      }
+    }
+  } catch (error) {
+    if (mcuPort === port) mcuStatus.textContent = `UART read failed: ${error.message}`;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+mcuConnectButton.addEventListener("click", async () => {
+  let selectedPort;
+  try {
+    if (!navigator.serial) throw new Error("Web Serial is unavailable in this browser.");
+    selectedPort = await navigator.serial.requestPort();
+    await selectedPort.open({
+      baudRate: 115200,
+      dataBits: 8,
+      stopBits: 1,
+      parity: "none",
+      flowControl: "none"
+    });
+
+    mcuPort = selectedPort;
+    mcuReader = selectedPort.readable.getReader();
+    mcuWriter = selectedPort.writable.getWriter();
+    mcuReadTask = readMcuMessages(selectedPort, mcuReader);
+    mcuConnectButton.disabled = true;
+    mcuDisconnectButton.disabled = false;
+    mcuStatus.textContent = "UART connected. Supported MCU input: two signed 8-bit operands and +, −, ×, ÷.";
+  } catch (error) {
+    let cleanupMessage = "";
+    if (selectedPort?.readable || selectedPort?.writable) {
+      try {
+        if (mcuReader) {
+          await mcuReader.cancel();
+          await mcuReadTask;
+        }
+        if (mcuWriter) mcuWriter.releaseLock();
+        await selectedPort.close();
+      } catch (closeError) {
+        cleanupMessage = `; cleanup failed: ${closeError.message}`;
+      }
+    }
+    mcuPort = null;
+    mcuReader = null;
+    mcuWriter = null;
+    mcuStatus.textContent = `UART connection failed: ${error.message}${cleanupMessage}`;
+  }
+});
+
+mcuDisconnectButton.addEventListener("click", async () => {
+  const selectedPort = mcuPort;
+  if (!selectedPort) return;
+  mcuPort = null;
+  try {
+    await mcuReader.cancel();
+    await mcuReadTask;
+    mcuWriter.releaseLock();
+    await selectedPort.close();
+    mcuStatus.textContent = "UART disconnected. Local calculator mode.";
+  } catch (error) {
+    mcuStatus.textContent = `UART disconnect failed: ${error.message}`;
+  } finally {
+    mcuConnectButton.disabled = false;
+    mcuDisconnectButton.disabled = true;
+    mcuReader = null;
+    mcuWriter = null;
+  }
+});
