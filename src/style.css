@@ -48,6 +48,19 @@ body {
     font-size: 0.9rem;
 }
 
+#mcu-result {
+    align-self: center;
+    color: #333;
+    font-size: 0.9rem;
+    border: 2px solid transparent;
+    border-radius: 5px;
+    padding: 6px 8px;
+}
+
+#mcu-result.mcu-failed {
+    border-color: #e53935;
+}
+
 #mcu-status {
     flex-basis: 100%;
     min-height: 1.2em;

@@ -18,16 +18,18 @@ The calculator can send one binary operation over Web Serial to the HPS Linux
 calculator service. Start the service on the DE10-Standard, serve this
 repository from `localhost` or HTTPS, open `src/web-calculator.html`, and click
 **Connect MCU**. Use signed 8-bit operands (`-128` through `127`) and `+`, `-`,
-`×`, or `÷`. In connected mode the display shows the browser's local reference;
-the MCU result is not returned to the PC and is shown as signed decimal on the
-FPGA's HEX0-HEX5 seven-segment displays.
+`×`, or `÷`. In connected mode the display shows the browser's reference, while a separate
+label shows the MCU result returned by HPS. The MCU result label is highlighted
+with a red border when the MCU reports an error or the values differ. The MCU
+also shows its result as signed decimal on the FPGA's HEX0-HEX5 seven-segment
+displays.
 
 The MCU mode sends newline-delimited `A B OP` requests at 115200 baud, where
 operation codes are 0 addition, 1 subtraction, 2 multiplication, and 3 signed
 division. Parentheses, square root, and expressions with more than one
 operation remain available in local calculator mode but are not supported by
-the MCU request protocol. The page displays HPS error messages, not MCU
-results.
+the MCU request protocol. The HPS response format is `OK <sequence> <status> <signed-result>`; malformed
+requests and transport errors use `ERR ...`.
 
 Web Serial requires a secure context. For local testing, serve the repository
 from its root:

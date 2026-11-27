@@ -2,10 +2,61 @@ let display = document.getElementById("display");
 const mcuConnectButton = document.getElementById("mcu-connect");
 const mcuDisconnectButton = document.getElementById("mcu-disconnect");
 const mcuStatus = document.getElementById("mcu-status");
+const mcuResult = document.getElementById("mcu-result");
 let mcuPort = null;
 let mcuReader = null;
 let mcuWriter = null;
 let mcuReadTask = null;
+let pendingMcuRequest = null;
+
+function setMcuComparisonState(state, message) {
+  mcuResult.classList.toggle("mcu-failed", state === "failed");
+  if (message) mcuStatus.textContent = message;
+}
+
+function handleMcuResponse(message) {
+  if (message.startsWith("ERR ")) {
+    pendingMcuRequest = null;
+    mcuResult.textContent = "MCU result: unavailable";
+    setMcuComparisonState("failed", `HPS: ${message}`);
+    return;
+  }
+
+  const response = message.match(/^OK (\d+) (\d+) (-?\d+)$/);
+  if (!response) {
+    if (pendingMcuRequest && message.startsWith("OK ")) {
+      pendingMcuRequest = null;
+      mcuResult.textContent = "MCU result: unavailable";
+      setMcuComparisonState("failed", `Invalid HPS response: ${message}`);
+    }
+    return;
+  }
+
+  if (!pendingMcuRequest) {
+    setMcuComparisonState("failed", "Received an MCU response without a pending request.");
+    return;
+  }
+
+  const [, sequence, statusText, resultText] = response;
+  const actualStatus = Number(statusText);
+  const actualResult = Number(resultText);
+  const { expectedStatus, expectedResult } = pendingMcuRequest;
+  pendingMcuRequest = null;
+  mcuResult.textContent = `MCU result: ${actualStatus === 1 ? "DIV0" : actualResult} (seq ${sequence})`;
+
+  if (actualStatus === expectedStatus &&
+      (actualStatus !== 0 || actualResult === expectedResult) &&
+      (actualStatus !== 1 || actualResult === 0)) {
+    setMcuComparisonState("matched", "MCU result matches the browser reference. Ready for the next calculation.");
+  } else {
+    setMcuComparisonState(
+      "failed",
+      `MCU result mismatch: expected ${expectedStatus === 1 ? "DIV0" : expectedResult}, ` +
+      `received ${actualStatus === 1 ? "DIV0" : actualResult} (status ${actualStatus}).`
+    );
+    playSFX(errorSFX);
+  }
+}
 
 function hasBinaryOperator(expression) {
   for (let index = 0; index < expression.length; index++) {
@@ -197,6 +248,11 @@ function parseMcuExpression(expression) {
 
 async function calculate() {
   if (mcuWriter) {
+    if (pendingMcuRequest) {
+      mcuStatus.textContent = "Waiting for the current MCU result before sending another request.";
+      return;
+    }
+
     try {
       const request = parseMcuExpression(display.innerText);
       let referenceResult;
@@ -209,12 +265,22 @@ async function calculate() {
       }
 
       display.innerText = String(referenceResult);
+      mcuResult.classList.remove("mcu-failed");
+      mcuResult.textContent = "MCU result: waiting…";
+      pendingMcuRequest = {
+        expectedStatus: request.operation === 3 && request.operandB === 0 ? 1 : 0,
+        expectedResult: request.operation === 3 && request.operandB === 0
+          ? 0
+          : Number(referenceResult)
+      };
+      mcuStatus.textContent = "Request sent. Waiting for the MCU result.";
       await mcuWriter.write(new TextEncoder().encode(
         `${request.operandA} ${request.operandB} ${request.operation}\n`
       ));
-      mcuStatus.textContent = "Request sent. Compare the local reference with the FPGA seven-segment result.";
     } catch (error) {
-      mcuStatus.textContent = error.message;
+      pendingMcuRequest = null;
+      mcuResult.textContent = "MCU result: unavailable";
+      setMcuComparisonState("failed", error.message);
       playSFX(errorSFX);
       return;
     }
@@ -291,13 +357,15 @@ async function readMcuMessages(port, reader) {
       while ((newline = pending.indexOf("\n")) !== -1) {
         const message = pending.slice(0, newline).trim();
         pending = pending.slice(newline + 1);
-        if (message.startsWith("ERR ")) {
-          mcuStatus.textContent = `HPS: ${message}`;
-        }
+        handleMcuResponse(message);
       }
     }
   } catch (error) {
-    if (mcuPort === port) mcuStatus.textContent = `UART read failed: ${error.message}`;
+    if (mcuPort === port) {
+      pendingMcuRequest = null;
+      mcuResult.textContent = "MCU result: unavailable";
+      setMcuComparisonState("failed", `UART read failed: ${error.message}`);
+    }
   } finally {
     reader.releaseLock();
   }
@@ -322,6 +390,8 @@ mcuConnectButton.addEventListener("click", async () => {
     mcuReadTask = readMcuMessages(selectedPort, mcuReader);
     mcuConnectButton.disabled = true;
     mcuDisconnectButton.disabled = false;
+    mcuResult.textContent = "MCU result: —";
+    mcuResult.classList.remove("mcu-failed");
     mcuStatus.textContent = "UART connected. Supported MCU input: two signed 8-bit operands and +, −, ×, ÷.";
   } catch (error) {
     let cleanupMessage = "";
@@ -340,6 +410,9 @@ mcuConnectButton.addEventListener("click", async () => {
     mcuPort = null;
     mcuReader = null;
     mcuWriter = null;
+    pendingMcuRequest = null;
+    mcuResult.textContent = "MCU result: unavailable";
+    mcuResult.classList.add("mcu-failed");
     mcuStatus.textContent = `UART connection failed: ${error.message}${cleanupMessage}`;
   }
 });
@@ -348,14 +421,17 @@ mcuDisconnectButton.addEventListener("click", async () => {
   const selectedPort = mcuPort;
   if (!selectedPort) return;
   mcuPort = null;
+  pendingMcuRequest = null;
   try {
     await mcuReader.cancel();
     await mcuReadTask;
     mcuWriter.releaseLock();
     await selectedPort.close();
+    mcuResult.textContent = "MCU result: —";
+    mcuResult.classList.remove("mcu-failed");
     mcuStatus.textContent = "UART disconnected. Local calculator mode.";
   } catch (error) {
-    mcuStatus.textContent = `UART disconnect failed: ${error.message}`;
+    setMcuComparisonState("failed", `UART disconnect failed: ${error.message}`);
   } finally {
     mcuConnectButton.disabled = false;
     mcuDisconnectButton.disabled = true;
